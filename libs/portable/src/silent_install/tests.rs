@@ -1,7 +1,4 @@
-#[path = "../src/silent_install.rs"]
-mod silent_install;
-
-use silent_install::{is_silent_install, log_failure, run_installer};
+use super::{handles, log_failure, run_installer, verify_extracted, BRAND};
 use std::{
     io::ErrorKind,
     process::Command,
@@ -11,15 +8,37 @@ use std::{
 #[test]
 fn only_the_silent_install_command_waits() {
     let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert!(is_silent_install(&args(&[
+    let branded = cfg!(windows) && option_env!("RUSTDESK_APP_NAME") == Some(BRAND);
+    assert_eq!(branded, handles(&args(&[
         "--silent-install",
         "--install-service"
     ])));
-    assert!(is_silent_install(&args(&["--silent-install"])));
-    assert!(!is_silent_install(&[]));
-    assert!(!is_silent_install(&args(&["--install"])));
-    assert!(!is_silent_install(&args(&["--quick_support"])));
-    assert!(!is_silent_install(&args(&["--connect", "--silent-install"])));
+    assert_eq!(branded, handles(&args(&["--silent-install"])));
+    assert!(!handles(&[]));
+    assert!(!handles(&args(&["--install"])));
+    assert!(!handles(&args(&["--quick_support"])));
+    assert!(!handles(&args(&["--connect", "--silent-install"])));
+}
+
+#[test]
+fn installer_requires_the_expected_extracted_bytes() {
+    let dir = std::env::temp_dir().join(format!("provdesk-verify-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let expected = format!("{:x}", md5::compute(b"new"));
+    for name in ["ProVdesk.exe", "librustdesk.dll"] {
+        let file = dir.join(name);
+        assert!(verify_extracted(&file, expected.as_bytes()).is_err());
+        for invalid in [b"".as_slice(), b"ne", b"old"] {
+            std::fs::write(&file, invalid).unwrap();
+            assert!(verify_extracted(&file, expected.as_bytes())
+                .unwrap_err()
+                .contains(name));
+        }
+        std::fs::write(&file, b"new").unwrap();
+        verify_extracted(&file, expected.as_bytes()).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
 }
 
 #[test]

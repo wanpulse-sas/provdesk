@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::{self},
-    io::{self, Cursor, Read},
+    io::{Cursor, Read},
     path::Path,
 };
 
@@ -201,36 +201,36 @@ fn read_resource(name: &str) -> Option<&'static [u8]> {
 }
 
 impl BinaryData {
-    fn decompress(&self) -> io::Result<Vec<u8>> {
+    fn decompress(&self) -> Vec<u8> {
         let cursor = Cursor::new(self.raw);
         let mut decoder = brotli::Decompressor::new(cursor, BUF_SIZE);
         let mut buf = Vec::new();
-        decoder.read_to_end(&mut buf)?;
-        Ok(buf)
+        decoder.read_to_end(&mut buf).ok();
+        buf
     }
 
-    pub fn write_to_file(&self, prefix: &Path) -> io::Result<()> {
+    pub fn write_to_file(&self, prefix: &Path) {
         let p = prefix.join(&self.path);
         if let Some(parent) = p.parent() {
             if !parent.exists() {
-                fs::create_dir_all(parent)?;
+                let _ = fs::create_dir_all(parent);
             }
         }
         if p.exists() {
             // check md5
-            let f = fs::read(&p)?;
+            let f = fs::read(p.clone()).unwrap_or_default();
             let digest = format!("{:x}", md5::compute(&f));
             let md5_record = String::from_utf8_lossy(self.md5_code);
             if digest == md5_record {
                 // same, skip this file
                 println!("skip {}", &self.path);
-                return Ok(());
+                return;
             } else {
                 println!("writing {}", p.display());
                 println!("{} -> {}", md5_record, digest)
             }
         }
-        fs::write(p, self.decompress()?)
+        let _ = fs::write(p, self.decompress());
     }
 }
 

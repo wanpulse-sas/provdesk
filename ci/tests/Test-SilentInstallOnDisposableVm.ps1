@@ -45,15 +45,21 @@ function Get-InstalledState($Package) {
         $location = $reg.GetValue('InstallLocation')
     } finally { $reg.Close() }
     if ($actualVersion -ne $Package.Version -or !$location) { return }
+    $extractedDirectory = Join-Path $env:LOCALAPPDATA 'ProVdesk'
+    $hashes = @{}
+    foreach ($name in 'ProVdesk.exe', 'librustdesk.dll') {
+        $installed = Join-Path $location $name
+        $extracted = Join-Path $extractedDirectory $name
+        if (!(Test-Path -LiteralPath $installed -PathType Leaf) -or !(Test-Path -LiteralPath $extracted -PathType Leaf)) { return }
+        $hashes[$name] = (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash
+        if ($hashes[$name] -ne (Get-FileHash -LiteralPath $extracted -Algorithm SHA256).Hash) { return }
+    }
     $exe = Join-Path $location 'ProVdesk.exe'
-    $extracted = Join-Path $env:LOCALAPPDATA 'ProVdesk/ProVdesk.exe'
-    if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $extracted -PathType Leaf)) { return }
-    $hash = (Get-FileHash -LiteralPath $exe).Hash
-    if ($hash -ne (Get-FileHash -LiteralPath $extracted).Hash) { return }
     $service = Get-CimInstance Win32_Service -Filter "Name='ProVdesk'"
     if (!$service -or $service.PathName -notmatch ('^\s*"?'+[regex]::Escape($exe)+'"?\s+--service(?:\s|$)')) { return }
     [pscustomobject]@{
-        DisplayVersion = $actualVersion; InstalledExe = $exe; InstalledSHA256 = $hash
+        DisplayVersion = $actualVersion; InstalledExe = $exe
+        InstalledExeSHA256 = $hashes['ProVdesk.exe']; InstalledDllSHA256 = $hashes['librustdesk.dll']
         Service = $service.Name; ServiceCommand = $service.PathName; StateAtExit = $service.State
     }
 }
@@ -81,7 +87,7 @@ function Invoke-Package($Package, [switch]$Baseline) {
             $state = Get-InstalledState $Package
         }
     }
-    if (!$state) { throw "Version $($Package.Version), installed binary and matching service were not observed together." }
+    if (!$state) { throw "Expected version $($Package.Version), matching installed EXE and DLL, and a registered service pointing to the installed EXE." }
     $state
 }
 
@@ -91,13 +97,9 @@ if ($Scenario -eq 'Upgrade') {
     if (!$PreviousInstaller) { throw 'Upgrade requires -PreviousInstaller.' }
     $previous = Get-TestPackage $PreviousInstaller
     if ([version]$previous.Version -ge [version]$corrected.Version) { throw 'The baseline package must have an older version.' }
-    $baselineState = Invoke-Package $previous -Baseline
-    $baselineState | Format-List | Out-Host
+    Invoke-Package $previous -Baseline | Format-List | Out-Host
 }
 $final = Invoke-Package $corrected
-if ($Scenario -eq 'Upgrade' -and $final.InstalledSHA256 -eq $baselineState.InstalledSHA256) {
-    throw 'The installed EXE did not change during the upgrade.'
-}
 Start-Service -Name $final.Service
 (Get-Service -Name $final.Service).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
 $final | Format-List | Out-Host

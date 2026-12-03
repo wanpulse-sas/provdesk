@@ -1,7 +1,7 @@
 # ProVdesk desktop builds
 
-Modified from RustDesk by WanPulse SAS on 2026-10-06. The functional changes are the
-ProVdesk application name and enforced WebSocket transport. The original
+Modified from RustDesk by WanPulse SAS on 2026-10-06 (ProVdesk branding and
+WebSocket transport) and on 2026-12-03 (silent Windows installation). The original
 copyright notices and AGPL-3.0 license in LICENCE are retained; the license and
 its warranty disclaimer apply to this modified version.
 
@@ -32,6 +32,11 @@ apps continues to invoke the installed executable with `--uninstall` through
 the uninstall registry entry.
 
 The portable launcher waits for the silent installer and returns its exit code.
+It checks the extracted EXE and `librustdesk.dll` against the package manifest
+before launch. After installation, the installer checks both files against the
+extracted copies. It also checks the install directory and the ProVdesk release
+version recorded by Windows. With `--install-service`, it checks that the
+ProVdesk service is registered. The Flutter runner has its own build number.
 Failures before the installer starts and nonzero installer exits are recorded in
 `%LOCALAPPDATA%\ProVdesk-installer.log` under the account that ran the package.
 

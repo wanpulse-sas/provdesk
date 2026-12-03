@@ -37,14 +37,7 @@ pub fn core_main() -> Option<Vec<String>> {
     crate::common::apply_embedded_network_settings();
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
-        if crate::get_app_name() == "ProVdesk"
-            && std::env::args_os()
-                .nth(1)
-                .is_some_and(|arg| arg == "--silent-install")
-        {
-            let _logger = hbb_common::init_log(false, "silent-install");
-            fail_silent_install("Windows installer initialization failed");
-        }
+        crate::platform::windows::silent_install::report_failure("Windows installer initialization failed");
         // return None to terminate the process
         return None;
     }
@@ -261,11 +254,8 @@ pub fn core_main() -> Option<Vec<String>> {
                 }
                 return None;
             } else if args[0] == "--silent-install" {
-                let provdesk = crate::get_app_name() == "ProVdesk";
                 if config::is_disable_installation() {
-                    if provdesk {
-                        fail_silent_install("Installation is disabled by configuration");
-                    }
+                    platform::windows::silent_install::report_failure("Installation is disabled by configuration");
                     return None;
                 }
                 let (printer_override, debug) = parse_silent_install_args(&args);
@@ -285,10 +275,8 @@ pub fn core_main() -> Option<Vec<String>> {
                     .duration(Duration::Short)
                     .show()
                     .ok();
-                if provdesk {
-                    if let Err(err) = res {
-                        fail_silent_install(&format!("{err:#}"));
-                    }
+                if let Err(err) = res {
+                    platform::windows::silent_install::report_failure(format_args!("{err:#}"));
                 }
                 return None;
             } else if args[0] == "--uninstall-cert" {
@@ -899,14 +887,6 @@ fn is_cli_setting_change_disabled() -> bool {
     let allow_command_line_settings =
         config::option2bool(option, &crate::get_builtin_option(option));
     config::is_disable_settings() && !allow_command_line_settings
-}
-
-#[cfg(windows)]
-fn fail_silent_install(reason: &str) -> ! {
-    log::error!("Silent installation failed: {reason}");
-    eprintln!("Silent installation failed: {reason}");
-    log::logger().flush();
-    std::process::exit(1)
 }
 
 #[cfg(windows)]

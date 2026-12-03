@@ -100,8 +100,7 @@ mod acl;
 mod installer_handoff;
 mod installer_shell;
 mod msi_registry;
-mod silent_install;
-mod silent_install_system;
+pub(crate) mod silent_install;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::{
     set_path_permission, set_path_permission_for_portable_service_shmem_dir,
@@ -1711,15 +1710,7 @@ pub fn install_me(options: &str, path: String, silent: bool, debug: bool) -> Res
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
         bail!("Cannot install the EXE package over an existing MSI installation");
     }
-    let verify_provdesk = silent && crate::get_app_name() == "ProVdesk";
-    let parent_pid = if verify_provdesk {
-        Some(silent_install_system::parent_pid().map_err(|err| {
-            anyhow!("Cannot identify the parent installer before cleanup: {err}")
-        })?)
-    } else {
-        None
-    };
-    let uninstall_str = get_uninstall(false, false, parent_pid)?;
+    let uninstall_str = get_uninstall(false, false)?;
     let mut path = path.trim_end_matches('\\').to_owned();
     let (subkey, _path, start_menu, exe) = get_default_install_info();
     let mut exe = exe;
@@ -1850,23 +1841,8 @@ reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0
         import_config = get_import_config(&exe),
     );
     run_cmds(cmds, debug, "install")?;
-    if verify_provdesk {
-        let location = get_reg_string_of(&subkey, "InstallLocation")?.unwrap_or_default();
-        let display_version = get_reg_string_of(&subkey, "DisplayVersion")?.unwrap_or_default();
-        silent_install::verify_installed_payload(
-            &current_exe,
-            Path::new(&exe),
-            Path::new(&location),
-            &version,
-            &display_version,
-            cfg!(feature = "flutter"),
-        )?;
-        if std::env::args_os().any(|arg| arg == "--install-service")
-            || (!config::is_outgoing_only() && Config::get_option("stop-service") != "Y")
-        {
-            silent_install_system::verify_service(&app_name)
-                .map_err(|err| anyhow!("Cannot verify the installed {app_name} service: {err}"))?;
-        }
+    if silent && silent_install::requested() {
+        silent_install::verify(&current_exe, Path::new(&exe), &subkey, &version)?;
     }
     run_after_run_cmds(silent);
     Ok(())
@@ -1882,16 +1858,16 @@ pub fn run_after_install() -> ResultType<()> {
 }
 
 pub fn run_before_uninstall() -> ResultType<()> {
-    run_cmds(get_before_uninstall(true, None), true, "before_install")
+    run_cmds(get_before_uninstall(true), true, "before_install")
 }
 
-fn get_before_uninstall(kill_self: bool, parent_pid: Option<u32>) -> String {
+fn get_before_uninstall(kill_self: bool) -> String {
     let app_name = crate::get_app_name();
     let ext = app_name.to_lowercase();
     let filter = if kill_self {
         "".to_string()
     } else {
-        silent_install::cleanup_filter(get_current_pid(), parent_pid)
+        silent_install::cleanup_filter(get_current_pid())
     };
     format!(
         "
@@ -1922,11 +1898,7 @@ fn get_before_uninstall(kill_self: bool, parent_pid: Option<u32>) -> String {
 /// The `uninstall_printer` parameter determines whether the command to uninstall the remote printer
 /// is included in the generated uninstall script. If `uninstall_printer` is `false`, the printer
 /// related command is omitted from the script.
-fn get_uninstall(
-    kill_self: bool,
-    uninstall_printer: bool,
-    parent_pid: Option<u32>,
-) -> ResultType<String> {
+fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String> {
     let (subkey, path, start_menu, _) = get_install_info();
     let installer_state = get_windows_installer_state(&subkey)?;
     if let Some(product_code) = get_msi_product_code(&subkey, installer_state)? {
@@ -1958,14 +1930,14 @@ fn get_uninstall(
     if exist \"%PUBLIC%\\Desktop\\{app_name}.lnk\" del /f /q \"%PUBLIC%\\Desktop\\{app_name}.lnk\"
     if exist \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\" del /f /q \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\{app_name} Tray.lnk\"
     ",
-        before_uninstall=get_before_uninstall(kill_self, parent_pid),
+        before_uninstall=get_before_uninstall(kill_self),
         uninstall_amyuni_idd=get_uninstall_amyuni_idd(),
         app_name = crate::get_app_name(),
     ))
 }
 
 pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
-    run_cmds(get_uninstall(kill_self, true, None)?, true, "uninstall")
+    run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
 }
 
 fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {
