@@ -8,6 +8,7 @@ use std::{
 use bin_reader::{normalize_path, BinaryReader};
 
 pub mod bin_reader;
+mod silent_install;
 #[cfg(windows)]
 mod ui;
 
@@ -156,9 +157,9 @@ fn setup(
     reader: BinaryReader,
     dir: Option<PathBuf>,
     clear: bool,
-    _args: &Vec<String>,
+    args: &[String],
     _ui: &mut bool,
-) -> Option<PathBuf> {
+) -> Result<PathBuf, String> {
     let dir = if let Some(dir) = dir {
         dir
     } else {
@@ -166,31 +167,42 @@ fn setup(
         if let Some(dir) = dirs::data_local_dir() {
             dir.join(app_dir_name(&reader.exe))
         } else {
-            eprintln!("not found data local dir");
-            return None;
+            return Err("not found data local dir".to_owned());
         }
     };
 
     let mut ts = 0;
     if clear || !is_timestamp_matches(&dir, &mut ts) {
         #[cfg(windows)]
-        if _args.is_empty() {
+        if args.is_empty() {
             *_ui = true;
             ui::setup();
         }
-        std::fs::remove_dir_all(&dir).ok();
+        if let Err(error) = std::fs::remove_dir_all(&dir) {
+            if silent_install::is_silent_install(args)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("Could not clear the extraction directory: {error}"));
+            }
+        }
     }
     let mut metadata_paths = reader.package_paths.clone();
     metadata_paths.extend(remove_dropped_package_files(&dir, &reader.package_paths));
     for file in reader.files.iter() {
-        file.write_to_file(&dir);
+        if let Err(error) = file.write_to_file(&dir) {
+            let message = format!("Could not extract {}: {error}", file.path);
+            if silent_install::is_silent_install(args) {
+                return Err(message);
+            }
+            eprintln!("{message}");
+        }
     }
     write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
     win::copy_runtime_broker(&dir);
     #[cfg(linux)]
     reader.configure_permission(&dir);
-    Some(dir.join(&reader.exe))
+    Ok(dir.join(&reader.exe))
 }
 
 fn use_null_stdio() -> bool {
@@ -227,7 +239,7 @@ fn is_windows_7() -> bool {
     false
 }
 
-fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
+fn execute(path: PathBuf, args: &[String], _ui: bool) -> Result<i32, String> {
     println!("executing {}", path.display());
     // setup env
     let exe = std::env::current_exe().unwrap_or_default();
@@ -254,6 +266,10 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
     }
+    if silent_install::is_silent_install(args) {
+        return silent_install::run_installer(&mut cmd)
+            .map_err(|error| format!("Could not run the silent installer: {error}"));
+    }
     let _child = cmd.spawn();
 
     #[cfg(windows)]
@@ -267,20 +283,10 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
             }
         }
     }
+    Ok(0)
 }
 
-fn main() -> Result<(), String> {
-    let mut args = Vec::new();
-    let mut arg_exe = Default::default();
-    let mut i = 0;
-    for arg in std::env::args() {
-        if i == 0 {
-            arg_exe = arg.clone();
-        } else {
-            args.push(arg);
-        }
-        i += 1;
-    }
+fn run(arg_exe: String, mut args: Vec<String>) -> Result<i32, String> {
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]
     let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
@@ -289,21 +295,52 @@ fn main() -> Result<(), String> {
 
     let mut ui = false;
     let reader = BinaryReader::new()?;
-    if let Some(exe) = setup(
+    let exe = match setup(
         reader,
         None,
         click_setup || args.contains(&"--silent-install".to_owned()),
         &args,
         &mut ui,
     ) {
-        if click_setup {
-            args = vec!["--install".to_owned()];
-        } else if quick_support {
-            args = vec!["--quick_support".to_owned()];
+        Ok(exe) => exe,
+        Err(error) if silent_install::is_silent_install(&args) => return Err(error),
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(0);
         }
-        execute(exe, args, ui);
+    };
+    if click_setup {
+        args = vec!["--install".to_owned()];
+    } else if quick_support {
+        args = vec!["--quick_support".to_owned()];
     }
-    Ok(())
+    execute(exe, &args, ui)
+}
+
+fn main() -> Result<(), String> {
+    let mut argv = std::env::args();
+    let exe = argv.next().unwrap_or_default();
+    let args: Vec<_> = argv.collect();
+    let silent = silent_install::is_silent_install(&args);
+    let outcome = run(exe, args);
+    if silent {
+        let failure = match &outcome {
+            Ok(0) => None,
+            Ok(code) => Some(format!("Installer exited with code {code}")),
+            Err(message) => Some(message.clone()),
+        };
+        if let Some(message) = failure {
+            let dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
+            let product = option_env!("RUSTDESK_APP_NAME").unwrap_or("RustDesk");
+            if let Err(error) = silent_install::log_failure(&dir, product, &message) {
+                eprintln!("Could not write installer log: {error}");
+            }
+        }
+    }
+    match outcome? {
+        0 => Ok(()),
+        code => std::process::exit(code),
+    }
 }
 
 #[cfg(windows)]
@@ -346,6 +383,33 @@ mod win {
 #[cfg(test)]
 mod meta_tests {
     use super::*;
+
+    #[test]
+    fn silent_install_stops_when_a_payload_file_cannot_be_extracted() {
+        let reader = BinaryReader {
+            files: vec![bin_reader::BinaryData {
+                path: "library.dll".to_owned(),
+                raw: &[0xff],
+                md5_code: b"",
+            }],
+            exe: "probe.exe".to_owned(),
+            package_paths: Vec::new(),
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "provdesk-invalid-payload-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let result = setup(
+            reader,
+            Some(dir.clone()),
+            false,
+            &["--silent-install".into()],
+            &mut false,
+        );
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(result.unwrap_err().contains("library.dll"));
+    }
 
     #[test]
     fn resolve_within_rejects_paths_that_escape() {

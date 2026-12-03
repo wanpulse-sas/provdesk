@@ -31,6 +31,14 @@ Startup tray and installation-directory uninstall shortcuts. Windows Installed
 apps continues to invoke the installed executable with `--uninstall` through
 the uninstall registry entry.
 
+The portable launcher waits for the silent installer and returns its exit code.
+Failures before the installer starts and nonzero installer exits are recorded in
+`%LOCALAPPDATA%\ProVdesk-installer.log` under the account that ran the package.
+
+The [Windows VM smoke test](ci/tests/Test-SilentInstallOnDisposableVm.ps1)
+checks a clean installation and an upgrade using real EXE packages. Its help
+includes the prerequisites and commands for both runs.
+
 ## Fresh device identity
 
 When neither a plain nor an encrypted previous ID exists, ProVdesk creates a
