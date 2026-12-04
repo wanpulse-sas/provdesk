@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -10,6 +11,20 @@ pub(crate) fn cleanup_filter(pid: u32, parent: Option<u32>) -> String {
         filter.push_str(&format!(r#" /FI "PID ne {parent}""#));
     }
     filter
+}
+
+pub(crate) fn matches_service_command(command: &Path, installed: &Path) -> bool {
+    let Some(command) = command.to_str() else { return false };
+    let parts = if let Some(quoted) = command.strip_prefix('"') {
+        quoted.split_once('"').filter(|(_, args)| args.starts_with([' ', '\t']))
+    } else {
+        command.split_once([' ', '\t'])
+    };
+    parts.is_some_and(|(program, args)| {
+        let mode = args.trim_start_matches([' ', '\t']).split([' ', '\t']).next();
+        installed.as_os_str().eq_ignore_ascii_case(OsStr::new(program))
+            && matches!(mode, Some("--service" | "\"--service\""))
+    })
 }
 
 pub(crate) fn verify(
@@ -65,6 +80,22 @@ fn verify_file(source: &Path, target: &Path, version: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::{env, fs, process};
+
+    #[test]
+    fn only_the_installed_executable_in_service_mode_confirms_registration() {
+        let installed = Path::new(r"C:\Program Files\ProVdesk\ProVdesk.exe");
+        let matches = |line: &str| matches_service_command(Path::new(line), installed);
+        assert!(matches(r#""C:\Program Files\ProVdesk\ProVdesk.exe" --service"#));
+        assert!(matches(r#""c:\Program Files\proVdesk\provdesk.EXE"  "--service""#));
+        assert!(matches_service_command(
+            Path::new(r"C:\Apps\ProVdesk.exe --service"),
+            Path::new(r"C:\Apps\ProVdesk.exe")
+        ));
+        assert!(!matches(r#""C:\Program Files\ProVdesk\ProVdesk.exe" --import-config "C:\Temp\settings.toml""#));
+        assert!(!matches(r#""C:\Temp\ProVdesk.exe" --service"#));
+        assert!(!matches(r#""C:\Program Files\ProVdesk\ProVdesk.exe" --service-helper"#));
+        assert!(!matches(r"C:\Program Files\ProVdesk\ProVdesk.exe --service"));
+    }
 
     #[test]
     fn cleanup_preserves_the_installer_and_only_its_waiting_parent() {

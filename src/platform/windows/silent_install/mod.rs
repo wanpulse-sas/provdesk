@@ -4,7 +4,10 @@ use hbb_common::{
     sysinfo::{Pid, ProcessRefreshKind, System},
     ResultType,
 };
-use std::{fmt::Display, path::Path};
+use std::{
+    fmt::Display,
+    path::{Path, PathBuf},
+};
 use windows_service::{
     service::ServiceAccess,
     service_manager::{ServiceManager, ServiceManagerAccess},
@@ -60,15 +63,23 @@ pub(super) fn verify(source: &Path, installed: &Path, key: &str, version: &str) 
     )
     .with_context(|| format!("Cannot verify installation of {}", installed.display()))?;
     if std::env::args_os().any(|arg| arg == "--install-service") {
-        verify_service("ProVdesk").context("Cannot verify the installed ProVdesk service")?;
+        let command = service_command("ProVdesk")
+            .context("Cannot read the installed ProVdesk service configuration")?;
+        hbb_common::anyhow::ensure!(
+            payload::matches_service_command(&command, installed),
+            "Expected ProVdesk service to run '{}' with --service, found '{}'",
+            installed.display(),
+            command.display()
+        );
     }
     Ok(())
 }
 
-fn verify_service(name: &str) -> windows_service::Result<()> {
+fn service_command(name: &str) -> windows_service::Result<PathBuf> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-    manager.open_service(name, ServiceAccess::QUERY_STATUS)?;
-    Ok(())
+    let service = manager.open_service(name, ServiceAccess::QUERY_CONFIG)?;
+    // windows-service returns the entire SCM command line in executable_path.
+    Ok(service.query_config()?.executable_path)
 }
 
 #[cfg(test)]
@@ -80,7 +91,7 @@ mod tests {
         let parent = parent_pid().unwrap();
         assert_ne!(parent, 0);
         assert_ne!(parent, std::process::id());
-        verify_service("EventLog").unwrap();
-        assert!(verify_service("ProVdesk-nonexistent-service-for-tests").is_err());
+        assert!(!service_command("EventLog").unwrap().as_os_str().is_empty());
+        assert!(service_command("ProVdesk-nonexistent-service-for-tests").is_err());
     }
 }
