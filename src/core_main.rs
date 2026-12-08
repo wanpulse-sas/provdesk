@@ -37,6 +37,7 @@ pub fn core_main() -> Option<Vec<String>> {
     crate::common::apply_embedded_network_settings();
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
+        crate::platform::windows::silent_install::report_failure("Windows installer initialization failed");
         // return None to terminate the process
         return None;
     }
@@ -254,12 +255,13 @@ pub fn core_main() -> Option<Vec<String>> {
                 return None;
             } else if args[0] == "--silent-install" {
                 if config::is_disable_installation() {
+                    platform::windows::silent_install::report_failure("Installation is disabled by configuration");
                     return None;
                 }
                 let (printer_override, debug) = parse_silent_install_args(&args);
                 let options = platform::get_silent_install_options(printer_override);
                 let res = platform::install_me(options, "".to_owned(), true, debug);
-                let text = match res {
+                let text = match &res {
                     Ok(_) => translate("Installation Successful!".to_string()),
                     Err(err) => {
                         println!("Failed with error: {err}");
@@ -273,6 +275,9 @@ pub fn core_main() -> Option<Vec<String>> {
                     .duration(Duration::Short)
                     .show()
                     .ok();
+                if let Err(err) = res {
+                    platform::windows::silent_install::report_failure(format_args!("{err:#}"));
+                }
                 return None;
             } else if args[0] == "--uninstall-cert" {
                 #[cfg(windows)]

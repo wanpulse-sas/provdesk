@@ -8,6 +8,7 @@ use std::{
 use bin_reader::{normalize_path, BinaryReader};
 
 pub mod bin_reader;
+mod silent_install;
 #[cfg(windows)]
 mod ui;
 
@@ -227,7 +228,7 @@ fn is_windows_7() -> bool {
     false
 }
 
-fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
+fn child_command(path: PathBuf, args: Vec<String>, _ui: bool) -> Command {
     println!("executing {}", path.display());
     // setup env
     let exe = std::env::current_exe().unwrap_or_default();
@@ -254,7 +255,11 @@ fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
     }
-    let _child = cmd.spawn();
+    cmd
+}
+
+fn execute(path: PathBuf, args: Vec<String>, _ui: bool) {
+    let _child = child_command(path, args, _ui).spawn();
 
     #[cfg(windows)]
     if _ui {
@@ -280,6 +285,9 @@ fn main() -> Result<(), String> {
             args.push(arg);
         }
         i += 1;
+    }
+    if silent_install::handles(&args) {
+        silent_install::run(args);
     }
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]

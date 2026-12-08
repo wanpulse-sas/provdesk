@@ -50,6 +50,11 @@ Assert-NativeSuccess 'Brotli'
 Assert-NativeSuccess 'Package regression tests'
 & "$root/build-tools/python/Scripts/python.exe" "$root/ci/tests/Test-ForkPackage.py" "$root/libs/portable/generate.py"
 Assert-NativeSuccess 'Pinned fork package producer/consumer test'
+& "$root/ci/tests/Build-SilentInstallTestWrapper.ps1" -OutputDirectory "$work/silent-install-test" -Python "$root/build-tools/python/Scripts/python.exe"
+rustc --edition 2021 --test "$root/src/platform/windows/silent_install/payload.rs" -o "$work/silent-install-test/installed-payload-tests.exe"
+Assert-NativeSuccess 'Compile silent installation postcondition tests'
+& "$work/silent-install-test/installed-payload-tests.exe"
+Assert-NativeSuccess 'Silent installation postconditions'
 
 # The real vcpkg environment was validated by Test-Toolchain before this stage.
 . (Join-Path $PSScriptRoot 'utils/Vcpkg.ps1')

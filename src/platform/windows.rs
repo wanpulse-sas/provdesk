@@ -100,6 +100,7 @@ mod acl;
 mod installer_handoff;
 mod installer_shell;
 mod msi_registry;
+pub(crate) mod silent_install;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::{
     set_path_permission, set_path_permission_for_portable_service_shmem_dir,
@@ -1840,6 +1841,9 @@ reg add {subkey} /f /v WindowsInstaller /t REG_DWORD /d 0
         import_config = get_import_config(&exe),
     );
     run_cmds(cmds, debug, "install")?;
+    if silent && silent_install::requested() {
+        silent_install::verify(&current_exe, Path::new(&exe), &subkey, &version)?;
+    }
     run_after_run_cmds(silent);
     Ok(())
 }
@@ -1863,7 +1867,7 @@ fn get_before_uninstall(kill_self: bool) -> String {
     let filter = if kill_self {
         "".to_string()
     } else {
-        format!(" /FI \"PID ne {}\"", get_current_pid())
+        silent_install::cleanup_filter(get_current_pid())
     };
     format!(
         "
